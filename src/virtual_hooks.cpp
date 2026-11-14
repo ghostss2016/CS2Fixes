@@ -18,6 +18,7 @@
  */
 
 #include "virtual_hooks.h"
+#include "matchmaking/igametypes.h"
 #include "metamod_virtual_hook.h"
 #include "adminsystem.h"
 #include "cfgparser.h"
