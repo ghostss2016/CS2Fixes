@@ -57,7 +57,9 @@
 #include "tier0/memdbgon.h"
 
 KHOOK_FUNCTION(UTIL_SayTextFilter, Detour_UTIL_SayTextFilter, nullptr);
+#ifdef _DEBUG
 KHOOK_FUNCTION(UTIL_SayText2Filter, Detour_UTIL_SayText2Filter, nullptr);
+#endif
 KHOOK_MEMBER(TriggerPush_Touch, Detour_TriggerPush_Touch, nullptr);
 KHOOK_MEMBER(CBaseEntity_TakeDamageOld, Detour_CBaseEntity_TakeDamageOld, Detour_CBaseEntity_TakeDamageOld_Post);
 KHOOK_MEMBER(CCSPlayer_WeaponServices_CanUse, Detour_CCSPlayer_WeaponServices_CanUse, nullptr);
@@ -377,6 +379,7 @@ KHook::Return<void> Detour_UTIL_SayTextFilter(IRecipientFilter& filter, const ch
 	return KHook::Recall<void (*)(IRecipientFilter&, const char*, CCSPlayerController*, uint64)>(nullptr, {KHook::Action::Ignore}, filter, buf, pPlayer, eMessageType);
 }
 
+#ifdef _DEBUG
 KHook::Return<void> Detour_UTIL_SayText2Filter(
 	IRecipientFilter& filter,
 	CCSPlayerController* pEntity,
@@ -397,6 +400,7 @@ KHook::Return<void> Detour_UTIL_SayText2Filter(
 
 	return KHook::Recall<void (*)(IRecipientFilter&, CCSPlayerController*, uint64, const char*, const char*, const char*, const char*, const char*)>(nullptr, {KHook::Action::Ignore}, filter, pEntity, eMessageType, msg_name, param1, param2, param3, param4);
 }
+#endif
 
 KHook::Return<bool> Detour_CCSPlayer_WeaponServices_CanUse(CCSPlayer_WeaponServices* pWeaponServices, CBasePlayerWeapon* pPlayerWeapon)
 {
