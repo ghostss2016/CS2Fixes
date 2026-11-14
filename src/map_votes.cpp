@@ -18,6 +18,7 @@
  */
 
 #include "map_votes.h"
+#include "matchmaking/igametypes.h"
 #include "commands.h"
 #include "common.h"
 #include "ctimer.h"
