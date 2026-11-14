@@ -1394,8 +1394,9 @@ bool CMapVoteSystem::ReloadMapList(bool bReloadMap)
 	if (!g_pMapVoteSystem->LoadMapList())
 		return false;
 
-	// A CUtlStringList param is also expected, but we build it in our CreateWorkshopMapGroup pre-hook anyways
-	CALL_VIRTUAL(void, g_GameConfig->GetOffset("IGameTypes_CreateWorkshopMapGroup"), g_pGameTypes, "workshop");
+	// The pre-hook supplies the loaded workshop list when voting is enabled.
+	CUtlStringList workshopMapList;
+	g_pGameTypes->CreateOrUpdateWorkshopMapGroup("workshop", workshopMapList);
 
 	// Updating the mapgroup requires reloading the map for everything to load properly
 	if (bReloadMap)

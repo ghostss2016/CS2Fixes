@@ -13,6 +13,7 @@ for sdk_target in MMSPlugin.sdk_targets:
     os.path.join(builder.sourcePath, 'src', 'cs2_sdk'),
     os.path.join(builder.sourcePath, 'src', 'utils'),
     os.path.join(builder.sourcePath, 'public'),
+    os.path.join(builder.sourcePath, '..', 'SchemaEntity'),
   ]
 
   if binary.compiler.target.platform == 'linux':

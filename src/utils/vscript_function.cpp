@@ -23,17 +23,7 @@
 
 void* GetVScriptFunction(ScriptClassDesc_t* pScriptDesc, const char* pszFuncName)
 {
-	// https://github.com/Wend4r/sourcesdk/blob/758e43823f02fcd40498d33a42cd93243258fe1e/public/vscript/ivscript.h#L280
-	struct ScriptFunctionBindingCurrent_t
-	{
-		ScriptFuncDescriptor_t m_desc;
-		ScriptClassDesc_t* m_pClassDesc;
-		ScriptBindingFunc_t m_pfnBinding;
-		void* m_pFunction;
-		ScriptFuncBindingFlags_t m_flags;
-	};
-
-	const auto& functionBindings = *reinterpret_cast<CUtlVector<ScriptFunctionBindingCurrent_t>*>(&pScriptDesc->m_FunctionBindings);
+	const auto& functionBindings = pScriptDesc->m_FunctionBindings;
 	for (auto& functionBinding : functionBindings)
 	{
 		if (V_strcmp(functionBinding.m_desc.m_pszScriptName, pszFuncName) != 0)
