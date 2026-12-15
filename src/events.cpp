@@ -100,7 +100,8 @@ GAME_EVENT_F(player_spawn)
 {
 	CCSPlayerController* pController = (CCSPlayerController*)pEvent->GetPlayerController("userid");
 
-	if (!pController)
+	// SourceTV also receives spawn notifications during a match reset.
+	if (!pController || pController->m_bIsHLTV())
 		return;
 
 	ZEPlayer* pPlayer = pController->GetZEPlayer();
@@ -112,8 +113,8 @@ GAME_EVENT_F(player_spawn)
 	if (g_cvarEnableZR.Get())
 		ZR_OnPlayerSpawn(pController);
 
-	if (pController->IsConnected())
-		pController->GetZEPlayer()->OnSpawn();
+	if (pPlayer && pController->IsConnected())
+		pPlayer->OnSpawn();
 
 	CHandle<CCSPlayerController> hController = pController->GetHandle();
 

@@ -1061,6 +1061,12 @@ std::shared_ptr<ZRHitgroup> ZRHitgroupConfig::FindHitgroupIndex(int iIndex)
 	return nullptr;
 }
 
+static bool ZR_IsParticipant(CCSPlayerController* controller)
+{
+	return controller && controller->IsController() && !controller->m_bIsHLTV() &&
+		   controller->IsConnected() && controller->GetZEPlayer();
+}
+
 void ZR_RespawnAll()
 {
 	if (!GetGlobals())
@@ -1070,7 +1076,7 @@ void ZR_RespawnAll()
 	{
 		CCSPlayerController* pController = CCSPlayerController::FromSlot(i);
 
-		if (!pController || pController->m_bIsHLTV || (pController->m_iTeamNum() != CS_TEAM_CT && pController->m_iTeamNum() != CS_TEAM_T))
+		if (!ZR_IsParticipant(pController) || (pController->m_iTeamNum() != CS_TEAM_CT && pController->m_iTeamNum() != CS_TEAM_T))
 			continue;
 		pController->Respawn();
 	}
@@ -1100,7 +1106,9 @@ void ZR_OnRoundPrestart(IGameEvent* pEvent)
 	}
 
 	g_ZRRoundState = EZRRoundState::ROUND_START;
-	ToggleRespawn(true, true);
+	// RestartRound owns this spawn pass. Do not respawn the previous round's
+	// pawns while the engine is still removing and staging entities.
+	g_bRespawnEnabled = true;
 
 	if (!GetGlobals())
 		return;
@@ -1109,7 +1117,7 @@ void ZR_OnRoundPrestart(IGameEvent* pEvent)
 	{
 		CCSPlayerController* pController = CCSPlayerController::FromSlot(i);
 
-		if (!pController || pController->m_bIsHLTV)
+		if (!ZR_IsParticipant(pController))
 			continue;
 
 		// Only do this for Ts, ignore CTs and specs
@@ -1163,7 +1171,7 @@ void ZR_OnRoundStart(IGameEvent* pEvent)
 	{
 		CCSPlayerController* pController = CCSPlayerController::FromSlot(i);
 
-		if (!pController)
+		if (!ZR_IsParticipant(pController))
 			continue;
 
 		CCSPlayerPawn* pPawn = pController->GetPlayerPawn();
@@ -1176,6 +1184,9 @@ void ZR_OnRoundStart(IGameEvent* pEvent)
 
 void ZR_OnPlayerSpawn(CCSPlayerController* pController)
 {
+	if (!ZR_IsParticipant(pController) || pController->m_iTeamNum() < CS_TEAM_T)
+		return;
+
 	// delay infection a bit
 	bool bInfect = g_ZRRoundState == EZRRoundState::POST_INFECTION;
 
@@ -1186,17 +1197,21 @@ void ZR_OnPlayerSpawn(CCSPlayerController* pController)
 		if (pController->GetPawn())
 			pController->GetPawn()->m_bTakesDamage(false);
 
-		pController->SwitchTeam(CS_TEAM_T);
+		if (pController->m_iTeamNum() != CS_TEAM_T)
+			pController->SwitchTeam(CS_TEAM_T);
 	}
-	else
+	else if (pController->m_iTeamNum() != CS_TEAM_CT)
 	{
 		pController->SwitchTeam(CS_TEAM_CT);
 	}
 
 	CHandle<CCSPlayerController> handle = pController->GetHandle();
-	CTimer::Create(0.05f, TIMERFLAG_MAP | TIMERFLAG_ROUND, [handle, bInfect]() {
+	CHandle<CCSPlayerPawn> pawn = pController->m_hPlayerPawn();
+	CTimer::Create(0.05f, TIMERFLAG_MAP | TIMERFLAG_ROUND, [handle, pawn, bInfect]() {
 		CCSPlayerController* pController = (CCSPlayerController*)handle.Get();
-		if (!pController)
+		if (!g_cvarEnableZR.Get() || !ZR_IsParticipant(pController) || !pawn.Get() ||
+			pController->GetPawn() != pawn.Get() || !pawn.Get()->IsAlive() ||
+			pController->m_iTeamNum() != (bInfect ? CS_TEAM_T : CS_TEAM_CT))
 			return -1.0f;
 		if (bInfect)
 			ZR_Infect(pController, pController, true);
@@ -1494,7 +1509,7 @@ void ZR_InitialInfection()
 	for (int i = 0; i < GetGlobals()->maxClients; i++)
 	{
 		CCSPlayerController* pController = CCSPlayerController::FromSlot(i);
-		if (!pController || !pController->IsConnected() || pController->m_iTeamNum() != CS_TEAM_CT)
+		if (!ZR_IsParticipant(pController) || pController->m_iTeamNum() != CS_TEAM_CT)
 			continue;
 
 		CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pController->GetPawn();
@@ -1760,23 +1775,26 @@ bool ZR_Detour_CEntityIdentity_AcceptInput(CEntityIdentity* pThis, CUtlSymbolLar
 
 void SpawnPlayer(CCSPlayerController* pController)
 {
-	pController->ChangeTeam(g_ZRRoundState == EZRRoundState::POST_INFECTION ? CS_TEAM_T : CS_TEAM_CT);
-
-	// Make sure the round ends if spawning into an empty server
-	if (!ZR_IsTeamAlive(CS_TEAM_CT) && !ZR_IsTeamAlive(CS_TEAM_T) && g_ZRRoundState != EZRRoundState::ROUND_END)
-	{
-		if (!g_pGameRules)
-			return;
-
-		g_pGameRules->TerminateRound(1.0f, CSRoundEndReason::GameStart);
-		g_ZRRoundState = EZRRoundState::ROUND_END;
+	if (!ZR_IsParticipant(pController))
 		return;
+
+	// A late first join must not terminate the match inside ClientPutInServer.
+	// Warmup owns its transition. For an abandoned live round let the engine
+	// restart on a subsequent tick, outside team assignment and bot creation.
+	const bool empty = !ZR_IsTeamAlive(CS_TEAM_CT) && !ZR_IsTeamAlive(CS_TEAM_T);
+	const bool restart = empty && g_pGameRules && !g_pGameRules->m_bWarmupPeriod() &&
+						 g_ZRRoundState == EZRRoundState::POST_INFECTION;
+	if (restart)
+	{
+		g_ZRRoundState = EZRRoundState::ROUND_END;
+		g_pEngineServer2->ServerCommand("mp_restartgame 1\n");
 	}
+	pController->ChangeTeam(g_ZRRoundState == EZRRoundState::POST_INFECTION ? CS_TEAM_T : CS_TEAM_CT);
 
 	CHandle<CCSPlayerController> handle = pController->GetHandle();
 	CTimer::Create(2.0f, TIMERFLAG_MAP | TIMERFLAG_ROUND, [handle]() {
 		CCSPlayerController* pController = (CCSPlayerController*)handle.Get();
-		if (!pController || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
+		if (!ZR_IsParticipant(pController) || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
 			return -1.0f;
 		pController->Respawn();
 		return -1.0f;
@@ -1795,7 +1813,7 @@ void ZR_Hook_ClientPutInServer(CPlayerSlot slot, char const* pszName, int type, 
 void ZR_Hook_ClientCommand_JoinTeam(CPlayerSlot slot, const CCommand& args)
 {
 	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
-	if (!pController)
+	if (!ZR_IsParticipant(pController))
 		return;
 
 	CCSPlayerPawn* pPawn = (CCSPlayerPawn*)pController->GetPawn();
@@ -1865,7 +1883,7 @@ void ZR_OnPlayerDeath(IGameEvent* pEvent)
 		return;
 
 	CCSPlayerController* pVictimController = (CCSPlayerController*)pEvent->GetPlayerController("userid");
-	if (!pVictimController)
+	if (!ZR_IsParticipant(pVictimController))
 		return;
 	CCSPlayerPawn* pVictimPawn = (CCSPlayerPawn*)pVictimController->GetPawn();
 	if (!pVictimPawn)
@@ -1880,7 +1898,7 @@ void ZR_OnPlayerDeath(IGameEvent* pEvent)
 	CHandle<CCSPlayerController> handle = pVictimController->GetHandle();
 	CTimer::Create(g_cvarRespawnDelay.Get() < 0.0f ? 2.0f : g_cvarRespawnDelay.Get(), TIMERFLAG_MAP | TIMERFLAG_ROUND, [handle]() {
 		CCSPlayerController* pController = (CCSPlayerController*)handle.Get();
-		if (!pController || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
+		if (!ZR_IsParticipant(pController) || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
 			return -1.0f;
 		pController->Respawn();
 		return -1.0f;
@@ -1889,6 +1907,8 @@ void ZR_OnPlayerDeath(IGameEvent* pEvent)
 
 void ZR_OnRoundFreezeEnd(IGameEvent* pEvent)
 {
+	if (!g_pGameRules || g_pGameRules->m_bWarmupPeriod())
+		return;
 	ZR_StartInitialCountdown();
 }
 
@@ -1938,7 +1958,7 @@ void ZR_EndRound(int iTeamNum)
 {
 	bool bServerIdle = true;
 
-	if (!GetGlobals() || !g_pGameRules)
+	if (!GetGlobals() || !g_pGameRules || g_pGameRules->m_bWarmupPeriod())
 		return;
 
 	for (int i = 0; i < GetGlobals()->maxClients; i++)
