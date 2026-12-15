@@ -1499,10 +1499,10 @@ void ZR_InfectMotherZombie(CCSPlayerController* pVictimController, std::vector<S
 // the value represents a % chance of the player being skipped next time they are picked to be a mother zombie
 // If the player is skipped, next random player is picked to be mother zombie (and same skip chance logic applies to him)
 // the variable gets decreased by 20 every round
-void ZR_InitialInfection()
+static bool ZR_InitialInfection()
 {
 	if (!GetGlobals())
-		return;
+		return false;
 
 	// mz infection candidates
 	std::vector<CCSPlayerController*> vecCandidateControllers;
@@ -1524,15 +1524,17 @@ void ZR_InitialInfection()
 	iMZToInfect = g_cvarInfectSpawnMinCount.Get() > iMZToInfect ? g_cvarInfectSpawnMinCount.Get() : iMZToInfect;
 	bool vecIsMZ[MAX_PLAYERS] = {false};
 
-	if (vecCandidateControllers.size() < g_cvarInfectSpawnMinCountReq.Get())
-		iMZToInfect = 0;
+	// Do not announce an infection or turn the next joiner into a zombie
+	// while the server is empty or below the configured player threshold.
+	if (vecCandidateControllers.empty() || vecCandidateControllers.size() < g_cvarInfectSpawnMinCountReq.Get() || iMZToInfect == 0)
+		return false;
 
 	// get spawn points
 	std::vector<SpawnPoint*> spawns = ZR_GetSpawns();
 	if (g_cvarInfectSpawnType.Get() == (int)EZRSpawnType::RESPAWN && !spawns.size())
 	{
 		ClientPrintAll(HUD_PRINTTALK, "%s", ZR_Message("error.no_spawns"));
-		return;
+		return true;
 	}
 
 	// infect
@@ -1605,6 +1607,7 @@ void ZR_InitialInfection()
 	SendHudMessageAll(4, EHudPriority::InfectionCountdown, "%s", ZR_Message("infection.started_hud"));
 	ClientPrintAll(HUD_PRINTTALK, "%s", ZR_Message("infection.started_chat"));
 	g_ZRRoundState = EZRRoundState::POST_INFECTION;
+	return true;
 }
 
 void ZR_StartInitialCountdown()
@@ -1615,7 +1618,7 @@ void ZR_StartInitialCountdown()
 	int iRand = rand();
 	auto iSecondsElapsed = std::make_shared<int>(0);
 	CTimer::Create(0.0f, TIMERFLAG_MAP | TIMERFLAG_ROUND, [iRand, iSecondsElapsed]() {
-		if (g_ZRRoundState != EZRRoundState::ROUND_START)
+		if (!g_cvarEnableZR.Get() || !g_pGameRules || g_pGameRules->m_bWarmupPeriod() || g_ZRRoundState != EZRRoundState::ROUND_START)
 			return -1.0f;
 
 		int g_iInfectionCountDown = g_cvarInfectSpawnTimeMin.Get() + (iRand % (g_cvarInfectSpawnTimeMax.Get() - g_cvarInfectSpawnTimeMin.Get() + 1));
@@ -1623,8 +1626,7 @@ void ZR_StartInitialCountdown()
 
 		if (g_iInfectionCountDown <= 0)
 		{
-			ZR_InitialInfection();
-			return -1.0f;
+			return ZR_InitialInfection() ? -1.0f : 1.0f;
 		}
 
 		if (g_iInfectionCountDown <= 60)
@@ -1794,7 +1796,9 @@ void SpawnPlayer(CCSPlayerController* pController)
 	CHandle<CCSPlayerController> handle = pController->GetHandle();
 	CTimer::Create(2.0f, TIMERFLAG_MAP | TIMERFLAG_ROUND, [handle]() {
 		CCSPlayerController* pController = (CCSPlayerController*)handle.Get();
-		if (!ZR_IsParticipant(pController) || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
+		if (!g_cvarEnableZR.Get() || !ZR_IsParticipant(pController) || !g_bRespawnEnabled || pController->m_iTeamNum < CS_TEAM_T)
+			return -1.0f;
+		if (pController->GetPlayerPawn() && pController->GetPlayerPawn()->IsAlive())
 			return -1.0f;
 		pController->Respawn();
 		return -1.0f;
@@ -1804,10 +1808,18 @@ void SpawnPlayer(CCSPlayerController* pController)
 void ZR_Hook_ClientPutInServer(CPlayerSlot slot, char const* pszName, int type, uint64 xuid)
 {
 	CCSPlayerController* pController = CCSPlayerController::FromSlot(slot);
-	if (!pController)
+	if (!pController || !pController->IsController() || pController->m_bIsHLTV())
 		return;
 
-	SpawnPlayer(pController);
+	// ClientPutInServer can run before the controller is connected. Let the
+	// engine finish activation and respect any team already chosen meanwhile.
+	CHandle<CCSPlayerController> handle = pController->GetHandle();
+	CTimer::Create(0.1f, TIMERFLAG_MAP, [handle]() {
+		CCSPlayerController* controller = handle.Get();
+		if (g_cvarEnableZR.Get() && ZR_IsParticipant(controller) && controller->m_iTeamNum() == CS_TEAM_NONE)
+			SpawnPlayer(controller);
+		return -1.0f;
+	});
 }
 
 void ZR_Hook_ClientCommand_JoinTeam(CPlayerSlot slot, const CCommand& args)
@@ -1822,7 +1834,7 @@ void ZR_Hook_ClientCommand_JoinTeam(CPlayerSlot slot, const CCommand& args)
 
 	if (args.ArgC() >= 2 && !V_strcmp(args.Arg(1), "1"))
 		pController->SwitchTeam(CS_TEAM_SPECTATOR);
-	else if (pController->m_iTeamNum == CS_TEAM_SPECTATOR)
+	else if (pController->m_iTeamNum() == CS_TEAM_SPECTATOR || pController->m_iTeamNum() == CS_TEAM_NONE)
 		SpawnPlayer(pController);
 }
 
