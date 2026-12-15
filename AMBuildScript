@@ -129,7 +129,7 @@ class MMSPluginConfig(object):
       'url': 'http://www.sourcemm.net/',
       'log_tag': 'SAMPLE',
       'license': 'Public Domain',
-      'version': '1.0.0.{{git-shorthash}}',
+      'version': '1.0.1.{{git-shorthash}}',
     }
 
     if builder.options.targets:

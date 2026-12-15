@@ -79,7 +79,11 @@ bool addresses::Initialize()
 	RESOLVE_SIG("CBaseEntity_SetMoveType", addresses::CBaseEntity_SetMoveType);
 	RESOLVE_SIG("CCSPlayer_WeaponServices_EquipWeapon", addresses::CCSPlayer_WeaponServices_EquipWeapon);
 	RESOLVE_SIG("CBasePlayerPawn_SnapViewAngles", addresses::CBasePlayerPawn_SnapViewAngles);
-	RESOLVE_SIG("CBaseEntity_TakeDamageOld", addresses::CBaseEntity_TakeDamageOld);
+	// The shared provider already owns this entry point when present.
+	if (!addresses::CBaseEntity_TakeDamageOld)
+	{
+		RESOLVE_SIG("CBaseEntity_TakeDamageOld", addresses::CBaseEntity_TakeDamageOld);
+	}
 
 	RESOLVE_SIG("GetSpawnGroups", addresses::GetSpawnGroups);
 

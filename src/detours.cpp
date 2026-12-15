@@ -54,6 +54,10 @@
 #include "votemanager.h"
 #include "zombiereborn.h"
 
+#include "cs2fixes.h"
+#include "cfgparser.h"
+#include "../../cs2-menus-new-fixed/include/game_damage.h"
+#include <array>
 #include "tier0/memdbgon.h"
 
 KHOOK_FUNCTION(UTIL_SayTextFilter, Detour_UTIL_SayTextFilter, nullptr);
@@ -96,10 +100,18 @@ std::vector<CKHookBase*>& GetKHookList()
 	return s_vecSigHooks;
 }
 
+static IGameDamageApi* s_damage = nullptr;
+static IGameDamageEventsApi* s_events = nullptr;
+static int s_owner = 0;
+
 void InitKHooks()
 {
 	for (auto hook : GetKHookList())
+	{
+		if (s_events && hook == hookCBaseEntity_TakeDamageOld.get())
+			continue;
 		hook->Configure();
+	}
 }
 
 CConVar<bool> g_cvarBlockMolotovSelfDmg("cs2f_block_molotov_self_dmg", FCVAR_NONE, "Whether to block self-damage from molotovs", false);
@@ -107,30 +119,11 @@ CConVar<bool> g_cvarBlockAllDamage("cs2f_block_all_dmg", FCVAR_NONE, "Whether to
 CConVar<bool> g_cvarFixBlockDamage("cs2f_fix_block_dmg", FCVAR_NONE, "Whether to fix block-damage on players", false);
 CConVar<float> g_cvarPropDamageScale("cs2f_prop_dmg_scale", FCVAR_NONE, "Multiplier on prop damage", 1.0f, true, 0.0f, false, 0.0f);
 
-KHook::Return<int64> Detour_CBaseEntity_TakeDamageOld(CBaseEntity* pThis, CTakeDamageInfo* pInfo, CTakeDamageResult* pResult)
+static bool ApplyDamageRules(CBaseEntity* pThis, CTakeDamageInfo* pInfo)
 {
-	// NOTE valve always return 1 here, since 2025/10/15 update.
-
-#ifdef _DEBUG
-	Message("\n--------------------------------\n"
-			"TakeDamage on %s\n"
-			"Attacker: %s\n"
-			"Inflictor: %s\n"
-			"Ability: %s\n"
-			"Damage: %.2f\n"
-			"Damage Type: %i\n"
-			"--------------------------------\n",
-			pThis->GetClassname(),
-			pInfo->m_hAttacker.Get() ? pInfo->m_hAttacker.Get()->GetClassname() : "NULL",
-			pInfo->m_hInflictor.Get() ? pInfo->m_hInflictor.Get()->GetClassname() : "NULL",
-			pInfo->m_hAbility.Get() ? pInfo->m_hAbility.Get()->GetClassname() : "NULL",
-			pInfo->m_flDamage,
-			pInfo->m_bitsDamageType);
-#endif
-
 	// Block all player damage if desired
 	if (g_cvarBlockAllDamage.Get() && pThis->IsPawn())
-		return {KHook::Action::Supersede, 1};
+		return false;
 
 	CEntityInstance* pInflictor = pInfo->m_hInflictor.Get();
 	const char* pszInflictorClass = pInflictor ? pInflictor->GetClassname() : "";
@@ -156,17 +149,149 @@ KHook::Return<int64> Detour_CBaseEntity_TakeDamageOld(CBaseEntity* pThis, CTakeD
 
 	// Prevent molly on self
 	if (g_cvarBlockMolotovSelfDmg.Get() && pInfo->m_hAttacker == pThis && !V_strncmp(pszInflictorClass, "inferno", 7))
-		return {KHook::Action::Supersede, 1};
+		return false;
 
 	// Fix disconnected players grenades being able to damage teammates
 	if (!V_strcasecmp(pszInflictorClass, "hegrenade_projectile") && pInfo->m_AttackerInfo.m_bIsPawn && pInfo->m_AttackerInfo.m_nTeam == 0)
-		return {KHook::Action::Supersede, 1};
+		return false;
 
 	if (!V_strncasecmp(pszInflictorClass, "prop_physics", 12))
 	{
 		pInfo->m_flDamage *= g_cvarPropDamageScale.Get();
 		pInfo->m_flTotalledDamage *= g_cvarPropDamageScale.Get();
 	}
+
+	return true;
+}
+
+// The public event API supplies the serial handle and borrowed input but no
+// CTakeDamageResult. Keep only health and the full handle across callbacks.
+// Nested damage to the same victim invalidates the outer sample.
+struct DamageSample
+{
+	uint32_t victim = UINT32_MAX;
+	int health = 0;
+};
+static std::array<DamageSample, MAX_PLAYERS + 1> s_samples{};
+
+static CCSPlayerPawn* VictimPawn(uint32_t serial)
+{
+	if (!g_pEntitySystem || serial == UINT32_MAX)
+		return nullptr;
+	auto* entity = CHandle<CBaseEntity>(serial).Get();
+	if (!entity || entity->GetHandle().ToInt() != serial || !entity->IsPawn())
+		return nullptr;
+	return reinterpret_cast<CCSPlayerPawn*>(entity);
+}
+
+static DamageSample* SampleFor(CCSPlayerPawn* pawn)
+{
+	auto* controller = pawn->GetController();
+	if (!controller)
+		return nullptr;
+	const auto index = controller->GetHandle().GetEntryIndex();
+	return index > 0 && static_cast<size_t>(index) < s_samples.size() ? &s_samples[index] : nullptr;
+}
+
+static bool SharedPre(void*, uint32_t serial, CTakeDamageInfo* info)
+{
+	if (!g_pEntitySystem || !info || !g_pCfgParser || serial == UINT32_MAX)
+		return true;
+	auto* entity = CHandle<CBaseEntity>(serial).Get();
+	if (!entity || entity->GetHandle().ToInt() != serial)
+		return true;
+	if (!ApplyDamageRules(entity, info))
+		return false;
+	if (auto* pawn = VictimPawn(serial))
+		if (auto* sample = SampleFor(pawn))
+			*sample = {serial, pawn->m_iHealth()};
+	return true;
+}
+
+static void SharedPost(void*, uint32_t serial, CTakeDamageInfo* info)
+{
+	auto* pawn = VictimPawn(serial);
+	auto* sample = pawn ? SampleFor(pawn) : nullptr;
+	if (!sample || sample->victim != serial)
+		return;
+	const int before = sample->health;
+	*sample = {};
+	if (!info || !g_pCfgParser || !g_cvarEnableZR.Get() || !g_playerManager)
+		return;
+	const int after = pawn->m_iHealth();
+	const int lost = before - (after > 0 ? after : 0);
+	if (lost > 0)
+		ZR_OnPlayerTakeDamage(pawn, info, static_cast<float>(lost));
+}
+
+// The two callers in this module request damage for a pawn and ignore the result.
+static int64 FASTCALL SharedApply(CBaseEntity* victim, CTakeDamageInfo* info, CTakeDamageResult*)
+{
+	if (s_damage && victim && info && s_damage->Ready())
+		s_damage->Apply(victim->GetHandle().ToInt(), info);
+	return 1;
+}
+
+static void SharedShutdown(void*)
+{
+	s_damage = nullptr;
+	s_events = nullptr;
+	s_owner = 0;
+	s_samples = {};
+	// Keep the checked wrapper installed until our own unload.
+}
+
+void UnbindSharedDamage()
+{
+	if (s_events && s_owner)
+		s_events->Unregister(s_owner);
+	SharedShutdown(nullptr);
+	addresses::CBaseEntity_TakeDamageOld = nullptr;
+}
+
+bool BindSharedDamage(int owner)
+{
+	auto* damage = static_cast<IGameDamageApi*>(g_SMAPI->MetaFactory(GAME_DAMAGE_INTERFACE, nullptr, nullptr));
+	auto* events = static_cast<IGameDamageEventsApi*>(g_SMAPI->MetaFactory(GAME_DAMAGE_EVENTS_INTERFACE, nullptr, nullptr));
+	if (!damage && !events)
+		return true; // Standalone CS2Fixes retains the upstream damage path.
+	if (!damage || !events || !damage->Ready() || !events->Ready()
+		|| !events->Register(owner, nullptr, SharedPre, SharedPost, SharedShutdown))
+	{
+		Message("Shared GameDamage interfaces unavailable or registration failed.\n");
+		return false;
+	}
+	s_damage = damage;
+	s_events = events;
+	s_owner = owner;
+	addresses::CBaseEntity_TakeDamageOld = SharedApply;
+	Message("Registered shared GameDamage events.\n");
+	return true;
+}
+
+KHook::Return<int64> Detour_CBaseEntity_TakeDamageOld(CBaseEntity* pThis, CTakeDamageInfo* pInfo, CTakeDamageResult* pResult)
+{
+	// NOTE valve always return 1 here, since 2025/10/15 update.
+
+#ifdef _DEBUG
+	Message("\n--------------------------------\n"
+			"TakeDamage on %s\n"
+			"Attacker: %s\n"
+			"Inflictor: %s\n"
+			"Ability: %s\n"
+			"Damage: %.2f\n"
+			"Damage Type: %i\n"
+			"--------------------------------\n",
+			pThis->GetClassname(),
+			pInfo->m_hAttacker.Get() ? pInfo->m_hAttacker.Get()->GetClassname() : "NULL",
+			pInfo->m_hInflictor.Get() ? pInfo->m_hInflictor.Get()->GetClassname() : "NULL",
+			pInfo->m_hAbility.Get() ? pInfo->m_hAbility.Get()->GetClassname() : "NULL",
+			pInfo->m_flDamage,
+			pInfo->m_bitsDamageType);
+#endif
+
+	if (!ApplyDamageRules(pThis, pInfo))
+		return {KHook::Action::Supersede, 1};
 
 	// maybe call in flow
 	CTakeDamageResult damageResult(0);

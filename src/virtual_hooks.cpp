@@ -208,6 +208,9 @@ KHook::Return<void> Hook_GameServerSteamAPIActivated(IServerGameDLL* pThis)
 
 KHook::Return<void> Hook_ApplyGameSettings(IServerGameDLL* pThis, KeyValues* pKV)
 {
+	if (!pKV || !g_pCfgParser || !g_pMapVoteSystem || !g_pMapMigrations)
+		return {KHook::Action::Ignore};
+
 	const char* pszMapName;
 	uint64 iWorkshopId;
 
@@ -716,7 +719,7 @@ KHook::Return<void> Hook_DispatchConCommand(ICvar* pThis, ConCommandRef cmdHandl
 
 KHook::Return<void> Hook_SwitchToLoop(IEngineServiceMgr* pThis, const char* pszLoopModeName, KeyValues* pKV, uint32 nId, const char* pszAddonName, bool bUnk)
 {
-	if (pKV && !V_strcmp(pszLoopModeName, "levelload"))
+	if (pKV && pszLoopModeName && g_pCfgParser && g_pMapMigrations && !V_strcmp(pszLoopModeName, "levelload"))
 	{
 		g_pCfgParser->PreLevelLoad(pKV->GetString("levelname", ""));
 		g_pMapMigrations->PreLevelLoad(pKV->GetUint64("customgamemode", 0));

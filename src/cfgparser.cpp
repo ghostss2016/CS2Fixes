@@ -39,7 +39,7 @@ void CCfgParser::ApplyGameSettings(const char* pszMapName)
 void CCfgParser::ExecuteConfigs(const char* pszMapName)
 {
 	// Run plugin cfg
-	g_pCfgParser->ParseCfg("cs2fixes");
+	ParseCfg("cs2fixes");
 
 	if (!V_strcmp(pszMapName, ""))
 		return;

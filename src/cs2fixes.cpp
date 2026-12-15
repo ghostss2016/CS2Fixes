@@ -60,6 +60,9 @@
 
 #include "tier0/memdbgon.h"
 
+bool BindSharedDamage(int owner);
+void UnbindSharedDamage();
+
 CS2Fixes g_CS2Fixes;
 IGameEventSystem* g_gameEventSystem = nullptr;
 IGameEventManager2* g_gameEventManager = nullptr;
@@ -105,9 +108,6 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 	GET_V_IFACE_ANY(GetFileSystemFactory, g_pFullFileSystem, IFileSystem, FILESYSTEM_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetEngineFactory, g_pNetworkStringTableServer, INetworkStringTableContainer, INTERFACENAME_NETWORKSTRINGTABLESERVER);
 
-	// Required to get the IMetamodListener events
-	g_SMAPI->AddListener(this, this);
-
 	Message("Starting plugin.\n");
 
 	g_GameConfig = new CGameConfig();
@@ -117,14 +117,23 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 	{
 		snprintf(error, maxlen, "%s", conf_error);
 		Panic("%s\n", error);
+		delete g_GameConfig;
+		g_GameConfig = nullptr;
 		return false;
 	}
 
-	if (!addresses::Initialize())
-		g_bRequiredInitLoaded = false;
+	// Resolve mandatory interfaces before registering callbacks with the engine.
+	if (!BindSharedDamage(id) || !addresses::Initialize() || !addresses::InitializeVScriptFunctions())
+	{
+		snprintf(error, maxlen, "CS2Fixes prerequisites unavailable. See startup log.");
+		UnbindSharedDamage();
+		delete g_GameConfig;
+		g_GameConfig = nullptr;
+		return false;
+	}
 
-	if (!addresses::InitializeVScriptFunctions())
-		g_bRequiredInitLoaded = false;
+	// Required to get the IMetamodListener events
+	g_SMAPI->AddListener(this, this);
 
 	InitVirtualHooks();
 	InitKHooks();
@@ -137,6 +146,7 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 
 	if (!g_bRequiredInitLoaded)
 	{
+		UnbindSharedDamage();
 		snprintf(error, maxlen, "One or more address lookups, patches or detours failed, please refer to startup logs for more information");
 		return false;
 	}
@@ -217,6 +227,7 @@ bool CS2Fixes::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxlen, bool
 
 bool CS2Fixes::Unload(char* error, size_t maxlen)
 {
+	UnbindSharedDamage();
 	ConVar_Unregister();
 
 	RemoveVirtualHooks();
